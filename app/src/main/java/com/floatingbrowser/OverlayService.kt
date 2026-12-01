@@ -13,7 +13,6 @@ import android.view.View
 import android.view.WindowManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -23,18 +22,60 @@ class OverlayService : Service() {
 
     private lateinit var windowManager: WindowManager
     private var overlayView: View? = null
+    private var bubbleView: View? = null
     private var webView: WebView? = null
+    private var overlayParams: WindowManager.LayoutParams? = null
+    private var bubbleParams: WindowManager.LayoutParams? = null
 
     private var opacity = 90
+    private var buttonShape = "Bulat"
+    private var overlayWidth = 350
+    private var overlayHeight = 520
+    private var isMinimized = false
 
     private fun dp(value: Int): Int =
         (value * resources.displayMetrics.density).toInt()
 
-    private fun rounded(color: Int, radius: Int) =
+    private fun panelBackground(radius: Int): GradientDrawable =
         GradientDrawable().apply {
+            setColor(
+                Color.argb(
+                    (opacity.coerceIn(20, 100) * 255) / 100,
+                    19, 27, 45
+                )
+            )
+            cornerRadius = dp(radius).toFloat()
+            setStroke(dp(1), Color.rgb(70, 88, 130))
+        }
+
+    private fun controlBackground(color: Int): GradientDrawable {
+        val radius = when (buttonShape) {
+            "Kotak" -> 5
+            "Sudut membulat" -> 12
+            else -> 24
+        }
+        return GradientDrawable().apply {
             setColor(color)
             cornerRadius = dp(radius).toFloat()
         }
+    }
+
+    private fun makeTextButton(
+        label: String,
+        description: String,
+        backgroundColor: Int,
+        textSize: Float = 17f
+    ): TextView = TextView(this).apply {
+        text = label
+        contentDescription = description
+        gravity = Gravity.CENTER
+        textSize = textSize
+        setTextColor(Color.WHITE)
+        isClickable = true
+        isFocusable = true
+        background = controlBackground(backgroundColor)
+        setPadding(dp(10), dp(5), dp(10), dp(5))
+    }
 
     override fun onStartCommand(
         intent: Intent?,
@@ -42,71 +83,69 @@ class OverlayService : Service() {
         startId: Int
     ): Int {
         opacity = intent?.getIntExtra("opacity", 90) ?: 90
+        buttonShape = intent?.getStringExtra("shape") ?: "Bulat"
 
-        if (overlayView == null) {
+        if (overlayView == null && bubbleView == null) {
             showOverlay()
         }
-
         return START_NOT_STICKY
     }
 
     private fun showOverlay() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
 
+        val metrics = resources.displayMetrics
+        val maxWidth = (metrics.widthPixels / metrics.density).toInt() - 16
+        val maxHeight = (metrics.heightPixels / metrics.density).toInt() - 100
+        overlayWidth = minOf(350, maxWidth).coerceAtLeast(260)
+        overlayHeight = minOf(520, maxHeight).coerceAtLeast(300)
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(7), dp(7), dp(7), dp(7))
-            // Opacity is applied only to the panel background, not to the
-            // whole view. This keeps the webpage and the screen behind it clear.
-            background = rounded(
-                Color.argb(
-                    (opacity.coerceIn(20, 100) * 255) / 100,
-                    20, 27, 42
-                ),
-                18
-            )
+            setPadding(dp(8), dp(8), dp(8), dp(5))
+            background = panelBackground(18)
         }
 
+        // Header: title can be dragged; the three action controls stay clickable.
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(5), dp(3), dp(3), dp(3))
         }
 
         val title = TextView(this).apply {
-            text = "☷  FLOATING BROWSER"
+            text = "fi  FLOATING BROWSER"
             textSize = 13f
             setTextColor(Color.WHITE)
-            setPadding(dp(8), dp(11), dp(8), dp(11))
-            contentDescription = "Tekan dan geser untuk memindahkan overlay"
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(10), dp(5), dp(10))
+            contentDescription = "Geser bagian ini untuk memindahkan jendela"
         }
+        header.addView(title, LinearLayout.LayoutParams(0, dp(44), 1f))
 
-        header.addView(
-            title,
-            LinearLayout.LayoutParams(0, -2, 1f)
-        )
+        val minimize = makeTextButton("—", "Minimalkan browser", Color.rgb(65, 79, 111), 19f)
+        val confirm = makeTextButton("✓", "Konfirmasi posisi", Color.rgb(48, 145, 112), 17f)
+        val close = makeTextButton("×", "Tutup browser", Color.rgb(174, 62, 79), 21f)
 
-        val confirm = Button(this).apply {
-            text = "✓"
-            textSize = 18f
-            isAllCaps = false
-            contentDescription = "Konfirmasi posisi overlay"
+        val actionSize = dp(38)
+        val actionMargin = LinearLayout.LayoutParams(actionSize, actionSize).apply {
+            leftMargin = dp(3)
         }
-        header.addView(confirm)
-
-        val close = Button(this).apply {
-            text = "X"
-            textSize = 16f
-            isAllCaps = false
-            contentDescription = "Tutup overlay"
-        }
-        header.addView(close)
-
+        header.addView(minimize, LinearLayout.LayoutParams(actionSize, actionSize).apply {
+            leftMargin = dp(3)
+        })
+        header.addView(confirm, LinearLayout.LayoutParams(actionSize, actionSize).apply {
+            leftMargin = dp(3)
+        })
+        header.addView(close, LinearLayout.LayoutParams(actionSize, actionSize).apply {
+            leftMargin = dp(3)
+        })
         root.addView(header)
 
-        val addressBar = LinearLayout(this).apply {
+        // Address/search row.
+        val addressRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(5), 0, dp(5))
         }
 
         val address = EditText(this).apply {
@@ -116,22 +155,21 @@ class OverlayService : Service() {
             setHintTextColor(Color.LTGRAY)
             hint = "Cari Google atau masukkan URL"
             setText("https://www.google.com")
+            background = controlBackground(Color.rgb(37, 47, 68))
+            setPadding(dp(10), 0, dp(10), 0)
         }
+        addressRow.addView(address, LinearLayout.LayoutParams(0, dp(44), 1f))
 
-        addressBar.addView(
-            address,
-            LinearLayout.LayoutParams(0, dp(48), 1f)
-        )
+        val go = makeTextButton("GO", "Buka alamat", Color.rgb(83, 112, 207), 13f)
+        addressRow.addView(go, LinearLayout.LayoutParams(dp(52), dp(44)).apply {
+            leftMargin = dp(5)
+        })
+        root.addView(addressRow)
 
-        val go = Button(this).apply {
-            text = "GO"
-            isAllCaps = false
-        }
-        addressBar.addView(go)
-        root.addView(addressBar)
-
-        val controls = LinearLayout(this).apply {
+        // Browser navigation controls.
+        val navigation = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
         }
 
         val browser = WebView(this)
@@ -143,34 +181,55 @@ class OverlayService : Service() {
         browser.webViewClient = WebViewClient()
         browser.loadUrl("https://www.google.com")
 
-        fun addControl(label: String, action: () -> Unit) {
-            val button = Button(this).apply {
-                text = label
-                textSize = 11f
-                isAllCaps = false
-            }
-            controls.addView(
+        fun addNavigationButton(label: String, action: () -> Unit) {
+            val button = makeTextButton(
+                label, label, Color.rgb(47, 61, 88), 11f
+            )
+            navigation.addView(
                 button,
-                LinearLayout.LayoutParams(0, dp(43), 1f)
+                LinearLayout.LayoutParams(0, dp(38), 1f).apply {
+                    leftMargin = dp(2)
+                    rightMargin = dp(2)
+                }
             )
             button.setOnClickListener { action() }
         }
 
-        addControl("BACK") {
+        addNavigationButton("BACK") {
             if (browser.canGoBack()) browser.goBack()
         }
-        addControl("NEXT") {
+        addNavigationButton("NEXT") {
             if (browser.canGoForward()) browser.goForward()
         }
-        addControl("RELOAD") {
+        addNavigationButton("RELOAD") {
             browser.reload()
         }
+        root.addView(navigation)
 
-        root.addView(controls)
         root.addView(
             browser,
-            LinearLayout.LayoutParams(-1, 0, 1f)
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+            ).apply {
+                topMargin = dp(5)
+            }
         )
+
+        // Resize handle is always visible at the lower-right corner.
+        val bottomRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        }
+        val resizeHandle = TextView(this).apply {
+            text = "↘"
+            textSize = 20f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = controlBackground(Color.rgb(83, 112, 207))
+            contentDescription = "Tarik untuk mengubah ukuran jendela"
+        }
+        bottomRow.addView(resizeHandle, LinearLayout.LayoutParams(dp(42), dp(34)))
+        root.addView(bottomRow)
 
         go.setOnClickListener {
             var url = address.text.toString().trim()
@@ -186,27 +245,16 @@ class OverlayService : Service() {
             browser.loadUrl(url)
         }
 
-        close.setOnClickListener {
-            stopSelf()
-        }
-
+        minimize.setOnClickListener { minimizeOverlay() }
+        close.setOnClickListener { stopSelf() }
         confirm.setOnClickListener {
-            Toast.makeText(
-                this,
-                "Posisi overlay dikonfirmasi",
-                Toast.LENGTH_SHORT
-            ).show()
+            Toast.makeText(this, "Posisi jendela disimpan sementara", Toast.LENGTH_SHORT).show()
         }
-
-        val screenWidth = resources.displayMetrics.widthPixels
-        val overlayWidth = minOf(dp(350), screenWidth - dp(16))
 
         val params = WindowManager.LayoutParams(
-            overlayWidth,
-            dp(500),
+            dp(overlayWidth),
+            dp(overlayHeight),
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            // Do not use FLAG_NOT_FOCUSABLE.inv(): that sets many unrelated
-            // window flags and can cause unpredictable overlay behaviour.
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT
         ).apply {
@@ -215,37 +263,65 @@ class OverlayService : Service() {
             y = dp(80)
             dimAmount = 0f
         }
+        overlayParams = params
 
-        var startX = 0
-        var startY = 0
-        var touchX = 0f
-        var touchY = 0f
-
-        // Drag using the title/handle area. The ✓ and X buttons remain clickable.
+        // Drag only from the title, so action buttons are not blocked.
+        var dragStartX = 0
+        var dragStartY = 0
+        var dragTouchX = 0f
+        var dragTouchY = 0f
         title.setOnTouchListener { _, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
-                    startX = params.x
-                    startY = params.y
-                    touchX = event.rawX
-                    touchY = event.rawY
+                    dragStartX = params.x
+                    dragStartY = params.y
+                    dragTouchX = event.rawX
+                    dragTouchY = event.rawY
                     true
                 }
-
                 MotionEvent.ACTION_MOVE -> {
-                    params.x = startX + (event.rawX - touchX).toInt()
-                    params.y = startY + (event.rawY - touchY).toInt()
-
-                    try {
-                        windowManager.updateViewLayout(root, params)
-                    } catch (_: Exception) {
-                    }
+                    params.x = dragStartX + (event.rawX - dragTouchX).toInt()
+                    params.y = dragStartY + (event.rawY - dragTouchY).toInt()
+                    try { windowManager.updateViewLayout(root, params) } catch (_: Exception) {}
                     true
                 }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> true
+                else -> false
+            }
+        }
 
-                MotionEvent.ACTION_UP,
-                MotionEvent.ACTION_CANCEL -> true
-
+        // Drag the lower-right handle to resize the floating window.
+        var resizeStartWidth = overlayWidth
+        var resizeStartHeight = overlayHeight
+        var resizeTouchX = 0f
+        var resizeTouchY = 0f
+        resizeHandle.setOnTouchListener { _, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    resizeStartWidth = overlayWidth
+                    resizeStartHeight = overlayHeight
+                    resizeTouchX = event.rawX
+                    resizeTouchY = event.rawY
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val screenW = resources.displayMetrics.widthPixels
+                    val screenH = resources.displayMetrics.heightPixels
+                    val maxW = (screenW - params.x - dp(8)).coerceAtLeast(dp(260))
+                    val maxH = (screenH - params.y - dp(40)).coerceAtLeast(dp(300))
+                    val density = resources.displayMetrics.density
+                    val maxWidthDp = (maxW / density).toInt().coerceAtLeast(260)
+                    val maxHeightDp = (maxH / density).toInt().coerceAtLeast(300)
+                    overlayWidth = (resizeStartWidth + ((event.rawX - resizeTouchX) / density).toInt())
+                        .coerceIn(260, maxWidthDp)
+                    overlayHeight = (resizeStartHeight + ((event.rawY - resizeTouchY) / density).toInt())
+                        .coerceIn(300, maxHeightDp)
+                    params.width = dp(overlayWidth)
+                    params.height = dp(overlayHeight)
+                    try { windowManager.updateViewLayout(root, params) } catch (_: Exception) {}
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> true
                 else -> false
             }
         }
@@ -253,29 +329,125 @@ class OverlayService : Service() {
         try {
             windowManager.addView(root, params)
             overlayView = root
-        } catch (e: Exception) {
+            isMinimized = false
+        } catch (_: Exception) {
             Toast.makeText(
                 this,
-                "Tidak dapat menampilkan overlay. Periksa izin tampil di atas aplikasi lain.",
+                "Overlay gagal ditampilkan. Periksa izin tampil di atas aplikasi lain.",
                 Toast.LENGTH_LONG
             ).show()
             stopSelf()
         }
     }
 
-    override fun onDestroy() {
-        overlayView?.let {
+    private fun minimizeOverlay() {
+        val root = overlayView ?: return
+        val params = overlayParams ?: return
+
+        try {
+            windowManager.removeView(root)
+
+            val bubble = TextView(this).apply {
+                text = "fi"
+                textSize = 19f
+                setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+                background = GradientDrawable().apply {
+                    colors = intArrayOf(
+                        Color.rgb(20, 38, 112),
+                        Color.rgb(105, 35, 190)
+                    )
+                    orientation = GradientDrawable.Orientation.TL_BR
+                    shape = GradientDrawable.OVAL
+                    setStroke(dp(1), Color.rgb(160, 170, 255))
+                }
+                contentDescription = "Ketuk untuk membuka kembali Floating Browser"
+            }
+
+            val bubbleLp = WindowManager.LayoutParams(
+                dp(58),
+                dp(58),
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                x = params.x
+                y = params.y
+            }
+
+            var downX = 0f
+            var downY = 0f
+            var startX = 0
+            var startY = 0
+            var moved = false
+            bubble.setOnTouchListener { _, event ->
+                when (event.action) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downX = event.rawX
+                        downY = event.rawY
+                        startX = bubbleLp.x
+                        startY = bubbleLp.y
+                        moved = false
+                        true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = event.rawX - downX
+                        val dy = event.rawY - downY
+                        if (kotlin.math.abs(dx) > dp(5) || kotlin.math.abs(dy) > dp(5)) moved = true
+                        bubbleLp.x = startX + dx.toInt()
+                        bubbleLp.y = startY + dy.toInt()
+                        try { windowManager.updateViewLayout(bubble, bubbleLp) } catch (_: Exception) {}
+                        true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        if (!moved) restoreOverlay()
+                        true
+                    }
+                    else -> true
+                }
+            }
+
+            windowManager.addView(bubble, bubbleLp)
+            bubbleView = bubble
+            bubbleParams = bubbleLp
+            isMinimized = true
+        } catch (_: Exception) {
+            Toast.makeText(this, "Tidak dapat meminimalkan jendela.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun restoreOverlay() {
+        val bubble = bubbleView ?: return
+        try {
+            windowManager.removeView(bubble)
+        } catch (_: Exception) {
+        }
+        bubbleView = null
+        bubbleParams = null
+
+        val root = overlayView
+        val params = overlayParams
+        if (root != null && params != null) {
             try {
-                windowManager.removeView(it)
+                windowManager.addView(root, params)
+                isMinimized = false
             } catch (_: Exception) {
+                Toast.makeText(this, "Jendela gagal dibuka kembali.", Toast.LENGTH_SHORT).show()
             }
         }
+    }
+
+    override fun onDestroy() {
+        try { overlayView?.let { windowManager.removeView(it) } } catch (_: Exception) {}
+        try { bubbleView?.let { windowManager.removeView(it) } } catch (_: Exception) {}
 
         webView?.stopLoading()
         webView?.destroy()
         webView = null
         overlayView = null
-
+        bubbleView = null
         super.onDestroy()
     }
 
